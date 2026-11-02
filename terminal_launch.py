@@ -2,11 +2,14 @@
 
 Windows keeps the historical behavior (cmd /k or PowerShell + CREATE_NEW_CONSOLE).
 Linux/BSD picks a common terminal emulator and keeps it open after the command exits.
+macOS asks Terminal.app through osascript, because the Linux terminal registry does
+not exist there.
 """
 
 import os
 import shlex
 import shutil
+import sys
 
 # (program, exec separator). None means the terminal accepts the command directly.
 _TERMINAL_CANDIDATES = (
@@ -25,6 +28,10 @@ _DASH_DASH_TERMINALS = {"gnome-terminal", "mate-terminal"}
 
 def is_windows():
     return os.name == "nt"
+
+
+def is_macos():
+    return sys.platform == "darwin"
 
 
 def _hold_shell_line(command):
@@ -70,8 +77,55 @@ def _termux_argv(hold_line):
     return ["bash", "-lc", hold_line]
 
 
-def new_terminal_argv(command):
+_MANAGED_ENV_KEYS = (
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CONFIG_DIR",
+)
+
+
+def _macos_env_prefix(env):
+    """Render env changes into the shell line, since Terminal.app does not inherit.
+
+    Only Anthropic/Claude keys are forwarded so unrelated secrets in the parent
+    process are not pasted into the AppleScript command line.
+    """
+    if env is None:
+        return ""
+    parts = [
+        f"export {key}={shlex.quote(str(env[key]))}"
+        for key in sorted(env)
+        if key.startswith(("ANTHROPIC_", "CLAUDE_"))
+    ]
+    for key in _MANAGED_ENV_KEYS:
+        if key not in env:
+            parts.append(f"unset {key}")
+    if not parts:
+        return ""
+    return "; ".join(parts) + "; "
+
+
+def _macos_terminal_argv(command, env=None):
+    shell_line = _macos_env_prefix(env) + shlex.join(command)
+    escaped = shell_line.replace("\\", "\\\\").replace('"', '\\"')
+    script = (
+        'tell application "Terminal"\n'
+        f'  do script "{escaped}"\n'
+        '  activate\n'
+        'end tell'
+    )
+    return ["/usr/bin/osascript", "-e", script]
+
+
+def new_terminal_argv(command, env=None):
     """Build argv that runs *command* in a new terminal window (non-Windows)."""
+    if is_macos():
+        return _macos_terminal_argv(command, env)
+
     hold_line = _hold_shell_line(command)
 
     # Android/Termux has no X terminal registry; reuse the launching shell.

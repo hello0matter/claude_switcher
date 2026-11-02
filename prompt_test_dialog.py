@@ -3,6 +3,7 @@
 import os
 import queue
 import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -232,6 +233,8 @@ class PromptTestDialog(tk.Toplevel):
                 path.mkdir(parents=True, exist_ok=True)
             if os.name == "nt":
                 os.startfile(path)  # noqa: S606 - user asked to open the comparison page
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(path)])
             else:
                 subprocess.Popen(["xdg-open", str(path)])
         except OSError as exc:

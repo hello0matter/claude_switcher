@@ -41,6 +41,12 @@ Codex CLI 0.154 只支持 Responses 接口，并且会自己在 base_url 后面�
 /completions 和 /chat/completions 只适合“模型测试表格”等本软件直连请求；路线提示词测试会跳过并提示改成 /responses。小米 Mimo 的 mimo-v2.6-pro 和 mimo-v2.6-flash 已验证使用 https://api.xiaomimimo.com/v1 + /responses 可以正常完成 Codex 请求；原来 Flash 路线的 /completions 已改为 /responses。
 提示词测试还会在本次进程参数里加 web_search="disabled"，避免部分网关因为不认识 web_search 工具而直接报错。这个开关只影响本次测试；正常启动 Codex 时使用的是路线编辑里保存的“Web 搜索”开关。
 
+macOS 说明
+
+macOS 版需要先装好 Xcode 命令行工具（终端执行 xcode-select --install），否则 git 会提示找不到开发者工具。Python 建议用 python.org 的安装包（自带 tkinter）；Homebrew 的 Python 需要另外安装 python-tk。
+在 macOS 上点“启动 Claude Code / Codex”会用 Terminal.app 新开窗口，并把 ANTHROPIC_* / CLAUDE_* 环境变量写进这条启动命令；全局路线仍保存在 ~/.claude_switcher_env.json，并同步到 ~/.zshenv 和 ~/.bashrc。“打开输出目录 / 对比页”会调用系统 open。
+第一次启动时 macOS 会询问是否允许控制 Terminal（“自动化”权限），点允许即可；如果误点了拒绝，到“系统设置 → 隐私与安全性 → 自动化”里重新勾选。
+
 本软件网络设置
 
 右上角“全局设置”只控制本软件发出的模型测试和路线检测请求。它不会修改 Codex、Claude、Proxifier、Windows环境变量或任何 CLI 配置。

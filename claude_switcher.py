@@ -1912,7 +1912,7 @@ class App(tk.Tk):
                 )
             else:
                 subprocess.Popen(
-                    terminal_launch.new_terminal_argv(["claude"]),
+                    terminal_launch.new_terminal_argv(["claude"], env=env),
                     env=env,
                 )
             extra = "，ClawGod 已同步" if self.sync_clawgod_var.get() else ""
