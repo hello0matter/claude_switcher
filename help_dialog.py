@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import scrolledtext
 
 
-HELP_TEXT = """这些功能怎么用
+HELP_TEXT = r"""这些功能怎么用
 
 1. 模型测试表格
 测试当前路线下各模型能否完成一次轻量 API 请求。它主要判断模型名、Key、接口格式和基本连通性，不代表长对话一定稳定。
@@ -40,6 +40,14 @@ API 地址、wire 后缀和 Codex 配置文件的关系
 Codex CLI 0.154 只支持 Responses 接口，并且会自己在 base_url 后面拼 /responses。因此 API 地址建议只填到 /v1，wire 选 /responses。不要把 /responses 也塞进 API 地址，否则可能变成 /responses/responses。也不要给 Codex 写 wire_api = "chat" 或 /completions：Codex 已经移除 chat 接口，写了也不会走那个端点。
 /completions 和 /chat/completions 只适合“模型测试表格”等本软件直连请求；路线提示词测试会跳过并提示改成 /responses。小米 Mimo 的 mimo-v2.6-pro 和 mimo-v2.6-flash 已验证使用 https://api.xiaomimimo.com/v1 + /responses 可以正常完成 Codex 请求；原来 Flash 路线的 /completions 已改为 /responses。
 提示词测试还会在本次进程参数里加 web_search="disabled"，避免部分网关因为不认识 web_search 工具而直接报错。这个开关只影响本次测试；正常启动 Codex 时使用的是路线编辑里保存的“Web 搜索”开关。
+
+版本切换和“推理强度一直是 low”
+
+用 codex-switch 切换到 0.174.0 这类新版后，输入 codex 时会走版本切换模块（~/.codex_versions/CodexSwitcher.psm1）。
+新版 Codex 会把推理强度单独存进每个会话。恢复旧会话（resume）时读取的是会话里保存的强度，不会重新读取 config.toml；旧会话曾经是 low，就会一直是 low，即使软件里改成 medium 也一样。
+版本切换模块现在会在真正启动会话前，把这个目录下的 Codex 会话记录统一校正成 config.toml 里的模型和推理强度，再启动；退出后还会再校正一次，因为新版 Codex 会在会话结束时把旧的 low 写回会话记录。只改会话记录，不改 config.toml，也不改别的项目。命令行查询（codex --version / codex --help）不会触发校正。
+已经在终端里运行着的旧 Codex 窗口不会收到修正，关掉后重新输入 codex 即可。单独恢复其他目录的旧会话时，可在那个目录执行 Repair-CodexEffort 重新应用。
+如果 Windows PowerShell 缓存了旧模块，先执行 Remove-Module CodexSwitcher -Force 再 Import-Module "$HOME\codex-versions\CodexSwitcher.psm1"，或直接开一个新窗口。
 
 macOS 说明
 
