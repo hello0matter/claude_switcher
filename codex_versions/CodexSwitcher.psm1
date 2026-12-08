@@ -177,8 +177,37 @@ function Sync-SessionEffort {
         $arguments += @('--thread', $ThreadId)
     } else {
         $arguments += @('--cwd', (Get-Location).ProviderPath)
+        # Never rewrite a rollout that a running Codex process may still be appending to.
+        foreach ($running in @(Get-RunningThreads)) { $arguments += @('--exclude', $running) }
     }
     & $python @arguments 2>$null | Out-Null
+}
+
+function Test-PendingEffort([string]$Effort) {
+    $db = Get-CodexDatabasePath
+    if (-not (Test-Path -LiteralPath $db -PathType Leaf)) { return $false }
+    $python = (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    $helper = Join-Path $root 'sync_effort.py'
+    if (-not $python -or -not (Test-Path -LiteralPath $helper)) { return $false }
+    $arguments = @($helper, '--db', $db, '--cwd', (Get-Location).ProviderPath, '--effort', $Effort, '--check')
+    foreach ($running in @(Get-RunningThreads)) { $arguments += @('--exclude', $running) }
+    & $python @arguments 2>$null | Out-Null
+    return ($LASTEXITCODE -eq 1)
+}
+
+# Threads owned by another codex.exe, read from the rollout path in its command line.
+function Get-RunningThreads {
+    $pattern = '(?i)rollout-[0-9T-]+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl'
+    $ids = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name='codex.exe'" -ErrorAction SilentlyContinue)) {
+        $command = [string]$process.CommandLine
+        if ($command -match $pattern) { [void]$ids.Add($Matches[1]) }
+        if ($process.ParentProcessId) {
+            $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.ParentProcessId)" -ErrorAction SilentlyContinue
+            if ($parent -and ([string]$parent.CommandLine) -match '--session\s+([0-9a-f-]{36})') { [void]$ids.Add($Matches[1]) }
+        }
+    }
+    @($ids)
 }
 
 function Get-CodexInvocation([string[]]$Arguments) {
@@ -198,7 +227,6 @@ function Get-CodexInvocation([string[]]$Arguments) {
     }
     return @{ Mode = 'new'; Command = 'resume'; Index = -1 }
 }
-
 
 function codex {
     $id = Get-CodexSelection
@@ -226,12 +254,11 @@ function codex {
     }
     foreach ($item in $userArgs) { $launch.Add([string]$item) }
     try {
-        # Run immediately before launch: an older session exiting can rewrite the stored
-        # effort just before this process starts and re-introduce the stale "low".
+        # 0.174 resume reads the effort saved in the rollout JSONL, so both the database
+        # and the rollout history are corrected right before this process starts.
         if ($syncEffort) { Sync-SessionEffort -ThreadId $syncThread -Effort $syncEffort }
         & $target @launch
     } finally {
-        # 0.174 writes the thread effort back when the session exits, so restore it again.
         if ($syncEffort) {
             $limit = 15
             while ($limit -gt 0) {
@@ -242,24 +269,6 @@ function codex {
             }
         }
     }
-}
-
-function codex-new {
-    $version = Get-CodexVersions | Select-Object -First 1
-    if (-not $version) { throw 'No side-by-side Codex is installed. Run codex-switch and select N.' }
-    & (Get-CodexTarget $version) @args
-}
-
-# The TUI writes its last effort back a moment after exit; wait for that write to land.
-function Test-PendingEffort([string]$Effort) {
-    $db = Get-CodexDatabasePath
-    if (-not (Test-Path -LiteralPath $db -PathType Leaf)) { return $false }
-    $python = (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-    $helper = Join-Path $root 'sync_effort.py'
-    if (-not $python -or -not (Test-Path -LiteralPath $helper)) { return $false }
-    $cwd = (Get-Location).ProviderPath
-    $out = & $python $helper --db $db --cwd $cwd --effort $Effort --check 2>$null
-    return ($LASTEXITCODE -eq 1)
 }
 
 # Re-apply the current config.toml effort to this project's existing Codex sessions.

@@ -1,12 +1,18 @@
 import shutil
 import sqlite3
 import subprocess
+import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1] / "codex_versions"
+
+_SPEC = importlib.util.spec_from_file_location("sync_effort", ROOT / "sync_effort.py")
+sync_effort = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(sync_effort)
 
 
 class SyncEffortTests(unittest.TestCase):
@@ -17,10 +23,10 @@ class SyncEffortTests(unittest.TestCase):
         connection = sqlite3.connect(self.db)
         with connection:
             connection.execute(
-                "CREATE TABLE threads (id TEXT PRIMARY KEY, cwd TEXT NOT NULL, archived INTEGER NOT NULL, reasoning_effort TEXT)"
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT NOT NULL, archived INTEGER NOT NULL, reasoning_effort TEXT)"
             )
             connection.executemany(
-                "INSERT INTO threads VALUES (?, ?, 0, ?)",
+                "INSERT INTO threads VALUES (?, '', ?, 0, ?)",
                 [
                     ("a" * 36, r"D:\work\one", "low"),
                     ("b" * 36, r"\\?\D:\work\one", "low"),
@@ -62,7 +68,7 @@ class SyncEffortTests(unittest.TestCase):
         self.assertEqual(values["a" * 36], "low")
 
     def test_rejects_invalid_effort(self):
-        code = self.run_helper(self.db, "--cwd", r"D:\work\one", 'high"; drop table threads; --')
+        code = self.run_helper("--cwd", r"D:\work\one", "--effort", 'high"; drop table threads; --')
         self.assertNotEqual(code, 0)
         self.assertEqual(self.efforts()["a" * 36], "low")
 
@@ -79,6 +85,47 @@ class SyncEffortTests(unittest.TestCase):
         connection.close()
         self.run_helper("--cwd", r"D:\work\one", "--effort", "medium")
         self.assertEqual(self.efforts()["b" * 36], "low")
+
+
+class RolloutEffortTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.rollout = self.root / "rollout-test.jsonl"
+        lines = [
+            {"type": "turn_context", "payload": {"effort": "low", "reasoning_effort": "low"}},
+            {"type": "event_msg", "payload": {"type": "thread_settings_applied",
+             "thread_settings": {"reasoning_effort": "low", "model": "m"}}},
+            {"type": "other", "payload": {"effortLevel": "low"}},
+            {"type": "no_effort", "payload": {"text": "low"}},
+        ]
+        self.rollout.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_rewrites_every_effort_field_and_leaves_plain_text(self):
+        hits, changed = sync_effort.rewrite_rollout(self.rollout, "medium")
+        self.assertGreater(hits, 0)
+        self.assertGreater(changed, 0)
+        values = [json.loads(line) for line in self.rollout.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(values[0]["payload"]["effort"], "medium")
+        self.assertEqual(values[0]["payload"]["reasoning_effort"], "medium")
+        self.assertEqual(values[1]["payload"]["thread_settings"]["reasoning_effort"], "medium")
+        self.assertEqual(values[2]["payload"]["effortLevel"], "medium")
+        self.assertEqual(values[3]["payload"]["text"], "low")
+
+    def test_dry_run_does_not_change_file(self):
+        before = self.rollout.read_text(encoding="utf-8")
+        hits, changed = sync_effort.rewrite_rollout(self.rollout, "high", dry_run=True)
+        self.assertGreater(hits, 0)
+        self.assertGreater(changed, 0)
+        self.assertEqual(self.rollout.read_text(encoding="utf-8"), before)
+
+    def test_second_rewrite_is_a_no_op(self):
+        sync_effort.rewrite_rollout(self.rollout, "high")
+        _hits, changed = sync_effort.rewrite_rollout(self.rollout, "high")
+        self.assertEqual(changed, 0)
 
 
 class SwitcherModuleTests(unittest.TestCase):
@@ -107,6 +154,8 @@ class SwitcherModuleTests(unittest.TestCase):
         self.assertIn("Repair-CodexEffort", text)
         self.assertIn("} finally {", text)
         self.assertIn("Test-PendingEffort -Effort $syncEffort", text)
+        self.assertIn("Get-RunningThreads", text)
+        self.assertIn("--exclude", text)
         self.assertIn("Mode = 'meta'", text)
 
 
