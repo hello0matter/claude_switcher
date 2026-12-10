@@ -228,7 +228,20 @@ function Get-CodexInvocation([string[]]$Arguments) {
     return @{ Mode = 'new'; Command = 'resume'; Index = -1 }
 }
 
+# Codex normalizes an unsupported effort to the first catalog level, which turns
+# "medium" into "low" on models that only list low/high/max. Resolve it up front.
+function Resolve-SwitcherEffort([string]$Model, [string]$Requested) {
+    if (-not $Requested) { return '' }
+    $python = (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    $helper = Join-Path $root 'sync_effort.py'
+    if (-not $python -or -not (Test-Path -LiteralPath $helper -PathType Leaf)) { return $Requested }
+    $resolved = & $python $helper --resolve-effort $Requested --model $Model 2>$null
+    if ($LASTEXITCODE -eq 0 -and $resolved) { return ([string]$resolved).Trim() }
+    return $Requested
+}
+
 function codex {
+
     $id = Get-CodexSelection
     $target = Get-CodexTarget $id
     if (-not $target -or -not (Test-Path -LiteralPath $target -PathType Leaf)) { throw "Codex '$id' is missing. Run codex-switch." }
@@ -237,11 +250,20 @@ function codex {
     $syncEffort = ''
     $syncThread = ''
     if ($userArgs -notcontains '--ignore-user-config') {
-        $hasModel = ($userArgs -contains '-m') -or ($userArgs -contains '--model')
-        foreach ($flag in $userArgs) { if ($flag -like '-m*' -and $flag.Length -gt 2) { $hasModel = $true } }
-        $model = Get-SwitcherModel
-        if ($model -and -not $hasModel) { $launch.Add('-m'); $launch.Add([string]$model) }
-        $effort = Get-SwitcherEffort
+        $requestedModel = ''
+        for ($i = 0; $i -lt $userArgs.Count; $i++) {
+            $value = [string]$userArgs[$i]
+            if ($value -eq '-m' -or $value -eq '--model') {
+                if ($i + 1 -lt $userArgs.Count) { $requestedModel = [string]$userArgs[$i + 1] }
+                break
+            }
+            if ($value -like '--model=*') { $requestedModel = $value.Substring(8); break }
+            if ($value -like '-m*' -and $value.Length -gt 2) { $requestedModel = $value.Substring(2); break }
+        }
+        $model = if ($requestedModel) { $requestedModel } else { Get-SwitcherModel }
+        if ($model -and -not $requestedModel) { $launch.Add('-m'); $launch.Add([string]$model) }
+        $configured = Get-SwitcherEffort
+        $effort = Resolve-SwitcherEffort -Model $model -Requested $configured
         $call = Get-CodexInvocation $userArgs
         if ($effort -and ($call.Mode -in @('new', 'prompt') -or $call.Command -in @('resume', 'fork'))) {
             $syncEffort = $effort
@@ -254,8 +276,7 @@ function codex {
     }
     foreach ($item in $userArgs) { $launch.Add([string]$item) }
     try {
-        # 0.174 resume reads the effort saved in the rollout JSONL, so both the database
-        # and the rollout history are corrected right before this process starts.
+        # Codex persists effort on the thread and its rollout; rewrite both right before launch.
         if ($syncEffort) { Sync-SessionEffort -ThreadId $syncThread -Effort $syncEffort }
         & $target @launch
     } finally {

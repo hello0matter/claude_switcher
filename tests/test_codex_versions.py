@@ -128,6 +128,51 @@ class RolloutEffortTests(unittest.TestCase):
         self.assertEqual(changed, 0)
 
 
+class EffortResolutionTests(unittest.TestCase):
+    CACHE = {
+        "models": [
+            {"slug": "deepseek-v4.1-flash",
+             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}, {"effort": "max"}]},
+            {"slug": "gpt-5.6-sol",
+             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
+            {"slug": "no-levels", "supported_reasoning_levels": []},
+        ]
+    }
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.cache = Path(self.temp.name) / "models_cache.json"
+        self.cache.write_text(json.dumps(self.CACHE), encoding="utf-8")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_medium_is_remapped_when_model_lacks_it(self):
+        resolved, supported = sync_effort.resolve_effort(
+            "deepseek-v4.1-flash", "medium", self.cache
+        )
+        self.assertEqual(resolved, "high")
+        self.assertEqual(supported, ["low", "high", "max"])
+
+    def test_supported_value_is_kept(self):
+        self.assertEqual(
+            sync_effort.resolve_effort("deepseek-v4.1-flash", "low", self.cache)[0], "low"
+        )
+        self.assertEqual(
+            sync_effort.resolve_effort("gpt-5.6-sol", "medium", self.cache)[0], "medium"
+        )
+
+    def test_unknown_model_or_empty_levels_keep_request(self):
+        self.assertEqual(sync_effort.resolve_effort("mystery", "medium", self.cache)[0], "medium")
+        self.assertEqual(sync_effort.resolve_effort("no-levels", "medium", self.cache)[0], "medium")
+
+    def test_missing_cache_keeps_request(self):
+        self.assertEqual(
+            sync_effort.resolve_effort("deepseek-v4.1-flash", "medium", self.cache.parent / "nope.json")[0],
+            "medium",
+        )
+
+
 class SwitcherModuleTests(unittest.TestCase):
     def test_module_parses_and_exports_entry_points(self):
         powershell = shutil.which("pwsh") or shutil.which("powershell")
@@ -155,6 +200,8 @@ class SwitcherModuleTests(unittest.TestCase):
         self.assertIn("} finally {", text)
         self.assertIn("Test-PendingEffort -Effort $syncEffort", text)
         self.assertIn("Get-RunningThreads", text)
+        self.assertIn("Resolve-SwitcherEffort", text)
+        self.assertIn("-Model $model -Requested $configured", text)
         self.assertIn("--exclude", text)
         self.assertIn("Mode = 'meta'", text)
 

@@ -84,6 +84,36 @@ def rewrite_rollout(path, effort, dry_run=False):
     return hits, changed_lines
 
 
+def supported_efforts(model, cache_path=None):
+    """Return the effort list Codex catalog reports for *model*, or [] if unknown."""
+    path = Path(cache_path) if cache_path else Path.home() / ".codex" / "models_cache.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    for entry in data.get("models") or []:
+        if entry.get("slug") == model or entry.get("model") == model:
+            levels = entry.get("supported_reasoning_levels") or []
+            return [str(item.get("effort")) for item in levels if item.get("effort")]
+    return []
+
+
+def resolve_effort(model, requested, cache_path=None):
+    """Map a configured effort onto the model's catalog levels.
+
+    Codex silently normalizes unknown values to the first supported level, which
+    is why "medium" becomes "low" for models that only list low/high/max.
+    """
+    supported = supported_efforts(model, cache_path)
+    if not supported or requested in supported:
+        return requested, supported
+    if requested == "medium":
+        for candidate in ("high", "max", "low"):
+            if candidate in supported:
+                return candidate, supported
+    return supported[0], supported
+
+
 def _threads(connection, args):
     excluded = {value for value in (args.exclude or []) if value}
     if args.thread:
@@ -102,15 +132,23 @@ def _threads(connection, args):
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--db", required=True)
+    parser.add_argument("--db", default="")
     parser.add_argument("--cwd", default="")
     parser.add_argument("--thread", default="")
-    parser.add_argument("--effort", required=True)
+    parser.add_argument("--effort", default="")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--rollout-only", action="store_true")
     parser.add_argument("--exclude", action="append", default=[])
+    parser.add_argument("--resolve-effort", default="")
+    parser.add_argument("--model", default="")
     args = parser.parse_args()
+    if args.resolve_effort:
+        resolved, _supported = resolve_effort(args.model, args.resolve_effort)
+        print(resolved)
+        return 0
     if not args.effort.isalpha():
+        return 2
+    if not args.db:
         return 2
     try:
         connection = sqlite3.connect(args.db)
