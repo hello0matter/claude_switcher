@@ -798,6 +798,86 @@ def optimize_codex_resume_database():
     )
 
 
+_EFFORT_KEYS = ("effort", "reasoning_effort", "effort_level", "effortLevel")
+
+
+def _replace_effort_values(value, effort):
+    """Rewrite every effort-like field in a decoded JSON node."""
+    changed = 0
+    if isinstance(value, dict):
+        for key in list(value):
+            if key in _EFFORT_KEYS and isinstance(value[key], str):
+                if value[key] != effort:
+                    value[key] = effort
+                    changed += 1
+                continue
+            changed += _replace_effort_values(value[key], effort)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            value[index] = item
+            changed += _replace_effort_values(item, effort)
+    return changed
+
+
+def _rewrite_session_meta_efforts(path, target_effort):
+    """Rewrite the reasoning effort stored in one rollout file atomically.
+
+    Codex 0.174+ persists effort on each thread and inside the rollout history.
+    Resuming reads that stored value, so changing only the database is not enough.
+    """
+    path = Path(path)
+    if not target_effort:
+        return False
+    initial_stat = path.stat()
+    temp_name = None
+    updates = 0
+    try:
+        temp_fd, temp_name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+        with path.open("r", encoding="utf-8", errors="replace") as source, os.fdopen(
+            temp_fd, "w", encoding="utf-8", newline=""
+        ) as target:
+            for line in source:
+                if "effort" not in line:
+                    target.write(line)
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    target.write(line)
+                    continue
+                changed = _replace_effort_values(item, target_effort)
+                if changed:
+                    updates += changed
+                    target.write(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n")
+                else:
+                    target.write(line)
+            target.flush()
+            os.fsync(target.fileno())
+
+        current_stat = path.stat()
+        if (
+            current_stat.st_size != initial_stat.st_size
+            or current_stat.st_mtime_ns != initial_stat.st_mtime_ns
+        ):
+            raise RuntimeError(
+                "该 Session 仍在运行并写入历史。请先退出旧 Codex，再重新迁移。"
+            )
+        if updates:
+            os.replace(temp_name, path)
+            temp_name = None
+        return bool(updates)
+    except OSError as exc:
+        raise RuntimeError(
+            "无法修改 Session 历史中的推理强度；请先退出正在运行的旧 Codex 后重试"
+        ) from exc
+    finally:
+        if temp_name:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+
+
 def align_codex_session_provider(session_id, provider_id, model=None, reasoning_effort=None):
     """Move one session to a selected route without launching Codex.
 
@@ -833,10 +913,15 @@ def align_codex_session_provider(session_id, provider_id, model=None, reasoning_
             else None
         )
         rollout_updated = False
+        effort_rollout_updated = False
         if rollout_path:
             path = Path(rollout_path)
             if path.is_file():
                 rollout_updated = _rewrite_session_meta_providers(path, provider_id)
+                if reasoning_effort is not None:
+                    effort_rollout_updated = _rewrite_session_meta_efforts(
+                        path, reasoning_effort
+                    )
 
         values = {"model_provider": provider_id}
         if "model" in columns and model is not None:
@@ -864,6 +949,8 @@ def align_codex_session_provider(session_id, provider_id, model=None, reasoning_
             "db_updated": db_updated,
             "rollout_updated": rollout_updated,
         }
+        if reasoning_effort is not None:
+            result["effort_rollout_updated"] = effort_rollout_updated
         if model is not None:
             result["model_updated"] = "model" in values and old_model != values["model"]
         if reasoning_effort is not None:
@@ -1874,9 +1961,29 @@ class CodexPanel(tk.Frame):
             messagebox.showwarning("提示", "请先粘贴 Session ID", parent=self)
             return
         try:
+            effort = route.get("reasoning_effort") or ""
+            options = [item for item in ("", "low", "medium", "high", "xhigh") if item]
+            if effort and effort not in options:
+                options.insert(0, effort)
+            choice = simpledialog.askstring(
+                "迁移 Session 的推理强度",
+                "给这个 Session 设置推理强度（留空表示使用路线默认值）：",
+                initialvalue=effort,
+                parent=self,
+            )
+            if choice is None:
+                return
+            choice = choice.strip().lower()
+            if choice and choice not in {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}:
+                messagebox.showwarning(
+                    "推理强度无效",
+                    "可选：low / medium / high / xhigh / max / ultra，或留空使用路线默认值。",
+                    parent=self,
+                )
+                return
             align_args = [session_id, route["provider_id"]]
-            if "model" in route or "reasoning_effort" in route:
-                align_args.extend((route.get("model"), route.get("reasoning_effort")))
+            if "model" in route or choice:
+                align_args.extend((route.get("model"), choice))
             result = align_codex_session_provider(*align_args)
             if not result["found"]:
                 messagebox.showwarning(
@@ -1886,15 +1993,16 @@ class CodexPanel(tk.Frame):
                 )
                 return
             self._apply(route)
+            rollout_effort = result.get("effort_rollout_updated")
             change_note = (
-                "路线、模型和推理强度已修改"
-                if result["db_updated"] or result["rollout_updated"]
+                "路线、模型和推理强度已修改（含会话记录）"
+                if result["db_updated"] or result["rollout_updated"] or rollout_effort
                 else "原本已经属于该路线"
             )
             self.status_var.set(
                 f"{change_note}：{session_id} → {route['name']}。未打开窗口；"
                 f"现在运行 resume 会使用 {route.get('model') or '模型默认值'} / "
-                f"{route.get('reasoning_effort') or '默认推理强度'}。"
+                f"{choice or '默认推理强度'}。"
             )
         except Exception as exc:
             messagebox.showerror("Session 路线迁移失败", str(exc), parent=self)

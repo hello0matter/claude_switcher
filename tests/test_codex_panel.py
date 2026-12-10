@@ -439,6 +439,7 @@ class CodexPanelCoreTests(unittest.TestCase):
                     "found": True,
                     "db_updated": True,
                     "rollout_updated": False,
+                    "effort_rollout_updated": False,
                     "model_updated": True,
                     "reasoning_updated": True,
                 },
@@ -726,6 +727,47 @@ class CodexPanelCoreTests(unittest.TestCase):
                 {"found": True, "db_updated": True, "rollout_updated": True},
             )
 
+    def test_align_session_rewrites_effort_in_rollout_history(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            database = root / "state_5.sqlite"
+            rollout = root / "rollout-test.jsonl"
+            lines = [
+                {"type": "session_meta", "payload": {"model_provider": "old"}},
+                {"type": "turn_context", "payload": {"effort": "low",
+                 "reasoning_effort": "low"}},
+                {"type": "event_msg", "payload": {"type": "thread_settings_applied",
+                 "thread_settings": {"reasoning_effort": "low", "model": "m"}}},
+                {"type": "other", "payload": {"text": "low"}},
+            ]
+            rollout.write_text(
+                "".join(json.dumps(item) + "\n" for item in lines), encoding="utf-8"
+            )
+            db = sqlite3.connect(database)
+            with db:
+                db.execute(
+                    "CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT NOT NULL, "
+                    "rollout_path TEXT NOT NULL, model TEXT, reasoning_effort TEXT)"
+                )
+                db.execute(
+                    "INSERT INTO threads VALUES (?, ?, ?, ?, ?)",
+                    ("thread-effort", "old", str(rollout), "gpt-test", "low"),
+                )
+            db.close()
+
+            with mock.patch.object(codex_panel, "CODEX_DB_FILE", database):
+                result = codex_panel.align_codex_session_provider(
+                    "thread-effort", "new", "gpt-test", "high"
+                )
+
+            values = [json.loads(line) for line in rollout.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(values[0]["payload"]["model_provider"], "new")
+            self.assertEqual(values[1]["payload"]["effort"], "high")
+            self.assertEqual(values[1]["payload"]["reasoning_effort"], "high")
+            self.assertEqual(values[2]["payload"]["thread_settings"]["reasoning_effort"], "high")
+            self.assertEqual(values[3]["payload"]["text"], "low")
+            self.assertTrue(result["effort_rollout_updated"])
+
     def test_move_session_changes_route_without_launching_binary(self):
         panel = object.__new__(codex_panel.CodexPanel)
         panel.session_id_var = mock.Mock()
@@ -737,6 +779,8 @@ class CodexPanelCoreTests(unittest.TestCase):
         panel._apply = mock.Mock()
         panel._launch_binary = mock.Mock()
         with mock.patch.object(
+            codex_panel.simpledialog, "askstring", return_value=""
+        ), mock.patch.object(
             codex_panel,
             "align_codex_session_provider",
             return_value={"found": True, "db_updated": True, "rollout_updated": True},

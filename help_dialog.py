@@ -46,6 +46,7 @@ Codex CLI 0.154 只支持 Responses 接口，并且会自己在 base_url 后面�
 用 codex-switch 切换到 0.174.0 这类新版后，输入 codex 时会走版本切换模块（~/.codex_versions/CodexSwitcher.psm1）。
 新版 Codex 会把推理强度单独存进每个会话。恢复旧会话（resume）时读取的是会话里保存的强度，不会重新读取 config.toml；旧会话曾经是 low，就会一直是 low，即使软件里改成 medium 也一样。
 新版 Codex 除了会话数据库，还会把每次请求的推理强度写进会话记录文件（~/.codex/sessions 下的 .jsonl），resume 时会直接读取这个历史记录。只改数据库不够，所以版本切换模块会在启动前后同时校正会话数据库和会话记录文件，把本目录会话里保存的模型强度统一成 config.toml 的值。正在运行的其它 Codex 窗口对应的会话文件会跳过，避免写坏正在追加的文件。原始会话记录会先备份到 ~/.codex/effort-backups。只改本目录的会话记录，不改 config.toml，也不改别的项目。命令行查询（codex --version / codex --help）不会触发校正。
+点击“迁移此 Session”时，会先弹出输入框让你指定这个 Session 的推理强度（留空表示用路线默认值）。迁移会同时修改会话数据库、会话记录里的路线和推理强度，所以之后 resume 会使用你在这里选的强度。正在运行的会话需要先退出再迁移。
 还要注意模型本身支持的强度范围：新版 Codex 的模型目录里，deepseek-v4.1-flash、deepseek-v4-pro 只声明了 low / high / max，没有 medium。对这类模型填 medium 会被 Codex 归一到 low，不是软件没写进去。版本切换模块会读取 ~/.codex/models_cache.json，把不支持的 medium 自动换成 high；要真正用 low，请在 config.toml 里明确写 low。支持 medium 的模型（如 gpt-5.6-sol）保持不变。
 已经在终端里运行着的旧 Codex 窗口不会收到修正，关掉后重新输入 codex 即可。单独恢复其他目录的旧会话时，可在那个目录执行 Repair-CodexEffort 重新应用。
 如果 Windows PowerShell 缓存了旧模块，先执行 Remove-Module CodexSwitcher -Force 再 Import-Module "$HOME\codex-versions\CodexSwitcher.psm1"，或直接开一个新窗口。
