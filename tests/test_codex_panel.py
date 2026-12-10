@@ -779,8 +779,6 @@ class CodexPanelCoreTests(unittest.TestCase):
         panel._apply = mock.Mock()
         panel._launch_binary = mock.Mock()
         with mock.patch.object(
-            codex_panel.simpledialog, "askstring", return_value=""
-        ), mock.patch.object(
             codex_panel,
             "align_codex_session_provider",
             return_value={"found": True, "db_updated": True, "rollout_updated": True},
@@ -790,6 +788,39 @@ class CodexPanelCoreTests(unittest.TestCase):
         align.assert_called_once_with("019f-test-session", "xin")
         panel._apply.assert_called_once_with({"name": "Xin", "provider_id": "xin"})
         panel._launch_binary.assert_not_called()
+
+    def test_move_session_uses_route_effort_without_prompt(self):
+        panel = object.__new__(codex_panel.CodexPanel)
+        panel.session_id_var = mock.Mock()
+        panel.session_id_var.get.return_value = "019f-test-session"
+        panel.status_var = mock.Mock()
+        panel._apply = mock.Mock()
+        panel._selected_route = mock.Mock(
+            return_value={
+                "name": "DeepSeek",
+                "provider_id": "mc",
+                "model": "deepseek-v4.1-flash",
+                "reasoning_effort": "high",
+            }
+        )
+        with mock.patch.object(
+            codex_panel.simpledialog, "askstring"
+        ) as prompt, mock.patch.object(
+            codex_panel,
+            "align_codex_session_provider",
+            return_value={
+                "found": True,
+                "db_updated": True,
+                "rollout_updated": False,
+                "effort_rollout_updated": True,
+            },
+        ) as align:
+            panel.move_session_to_selected_route()
+
+        prompt.assert_not_called()
+        align.assert_called_once_with(
+            "019f-test-session", "mc", "deepseek-v4.1-flash", "high"
+        )
 
     def test_openai_endpoint_builder(self):
         self.assertEqual(

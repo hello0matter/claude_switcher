@@ -1961,29 +1961,10 @@ class CodexPanel(tk.Frame):
             messagebox.showwarning("提示", "请先粘贴 Session ID", parent=self)
             return
         try:
-            effort = route.get("reasoning_effort") or ""
-            options = [item for item in ("", "low", "medium", "high", "xhigh") if item]
-            if effort and effort not in options:
-                options.insert(0, effort)
-            choice = simpledialog.askstring(
-                "迁移 Session 的推理强度",
-                "给这个 Session 设置推理强度（留空表示使用路线默认值）：",
-                initialvalue=effort,
-                parent=self,
-            )
-            if choice is None:
-                return
-            choice = choice.strip().lower()
-            if choice and choice not in {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}:
-                messagebox.showwarning(
-                    "推理强度无效",
-                    "可选：low / medium / high / xhigh / max / ultra，或留空使用路线默认值。",
-                    parent=self,
-                )
-                return
+            effort = (route.get("reasoning_effort") or "").strip().lower()
             align_args = [session_id, route["provider_id"]]
-            if "model" in route or choice:
-                align_args.extend((route.get("model"), choice))
+            if "model" in route or effort:
+                align_args.extend((route.get("model"), effort))
             result = align_codex_session_provider(*align_args)
             if not result["found"]:
                 messagebox.showwarning(
@@ -2002,7 +1983,7 @@ class CodexPanel(tk.Frame):
             self.status_var.set(
                 f"{change_note}：{session_id} → {route['name']}。未打开窗口；"
                 f"现在运行 resume 会使用 {route.get('model') or '模型默认值'} / "
-                f"{choice or '默认推理强度'}。"
+                f"{effort or '默认推理强度'}。"
             )
         except Exception as exc:
             messagebox.showerror("Session 路线迁移失败", str(exc), parent=self)

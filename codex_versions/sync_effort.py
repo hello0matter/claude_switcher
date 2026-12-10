@@ -84,34 +84,55 @@ def rewrite_rollout(path, effort, dry_run=False):
     return hits, changed_lines
 
 
-def supported_efforts(model, cache_path=None):
-    """Return the effort list Codex catalog reports for *model*, or [] if unknown."""
+def _catalog_models(cache_path=None):
     path = Path(cache_path) if cache_path else Path.home() / ".codex" / "models_cache.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    for entry in data.get("models") or []:
+    return list(data.get("models") or [])
+
+
+def supported_efforts(model, cache_path=None):
+    """Return the effort list Codex catalog reports for *model*, or [] if unknown."""
+    for entry in _catalog_models(cache_path):
         if entry.get("slug") == model or entry.get("model") == model:
             levels = entry.get("supported_reasoning_levels") or []
             return [str(item.get("effort")) for item in levels if item.get("effort")]
     return []
 
 
-def resolve_effort(model, requested, cache_path=None):
-    """Map a configured effort onto the model's catalog levels.
+def build_medium_catalog(cache_path=None, output_path=None):
+    """Write a catalog copy where low/high/max models also accept "medium".
 
-    Codex silently normalizes unknown values to the first supported level, which
-    is why "medium" becomes "low" for models that only list low/high/max.
+    The gateways here accept reasoning.effort=medium (verified by direct HTTP),
+    but the shipped catalog omits it, and Codex then normalizes medium to low.
     """
-    supported = supported_efforts(model, cache_path)
-    if not supported or requested in supported:
-        return requested, supported
-    if requested == "medium":
-        for candidate in ("high", "max", "low"):
-            if candidate in supported:
-                return candidate, supported
-    return supported[0], supported
+    source = Path(cache_path) if cache_path else Path.home() / ".codex" / "models_cache.json"
+    target = Path(output_path) if output_path else Path.home() / ".codex" / "models-with-medium.json"
+    models = _catalog_models(source)
+    if not models:
+        return None
+    changed = 0
+    result = []
+    for entry in models:
+        entry = dict(entry)
+        levels = [dict(item) for item in (entry.get("supported_reasoning_levels") or [])]
+        names = [item.get("effort") for item in levels]
+        if levels and "medium" not in names and "high" in names:
+            levels.insert(
+                names.index("high"),
+                {"description": "Balances speed and reasoning depth for everyday tasks",
+                 "effort": "medium"},
+            )
+            changed += 1
+        entry["supported_reasoning_levels"] = levels
+        result.append(entry)
+    if not changed:
+        return None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"models": result}, ensure_ascii=False), encoding="utf-8")
+    return target
 
 
 def _threads(connection, args):
@@ -140,8 +161,14 @@ def main() -> int:
     parser.add_argument("--rollout-only", action="store_true")
     parser.add_argument("--exclude", action="append", default=[])
     parser.add_argument("--resolve-effort", default="")
+    parser.add_argument("--build-medium-catalog", action="store_true")
     parser.add_argument("--model", default="")
     args = parser.parse_args()
+    if args.build_medium_catalog:
+        target = build_medium_catalog()
+        if target:
+            print(target)
+        return 0 if target is not None else 1
     if args.resolve_effort:
         resolved, _supported = resolve_effort(args.model, args.resolve_effort)
         print(resolved)

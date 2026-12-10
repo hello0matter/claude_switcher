@@ -135,41 +135,43 @@ class EffortResolutionTests(unittest.TestCase):
              "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}, {"effort": "max"}]},
             {"slug": "gpt-5.6-sol",
              "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
-            {"slug": "no-levels", "supported_reasoning_levels": []},
         ]
     }
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.cache = Path(self.temp.name) / "models_cache.json"
+        self.root = Path(self.temp.name)
+        self.cache = self.root / "models_cache.json"
         self.cache.write_text(json.dumps(self.CACHE), encoding="utf-8")
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_medium_is_remapped_when_model_lacks_it(self):
-        resolved, supported = sync_effort.resolve_effort(
-            "deepseek-v4.1-flash", "medium", self.cache
-        )
-        self.assertEqual(resolved, "high")
-        self.assertEqual(supported, ["low", "high", "max"])
-
-    def test_supported_value_is_kept(self):
+    def test_catalog_builder_adds_medium_before_high(self):
+        output = self.root / "catalog.json"
+        result = sync_effort.build_medium_catalog(self.cache, output)
+        self.assertEqual(result, output)
+        data = json.loads(output.read_text(encoding="utf-8"))
+        levels = {
+            entry["slug"]: [item["effort"] for item in entry["supported_reasoning_levels"]]
+            for entry in data["models"]
+        }
         self.assertEqual(
-            sync_effort.resolve_effort("deepseek-v4.1-flash", "low", self.cache)[0], "low"
+            levels["deepseek-v4.1-flash"], ["low", "medium", "high", "max"]
         )
-        self.assertEqual(
-            sync_effort.resolve_effort("gpt-5.6-sol", "medium", self.cache)[0], "medium"
-        )
+        self.assertEqual(levels["gpt-5.6-sol"], ["low", "medium", "high"])
 
-    def test_unknown_model_or_empty_levels_keep_request(self):
-        self.assertEqual(sync_effort.resolve_effort("mystery", "medium", self.cache)[0], "medium")
-        self.assertEqual(sync_effort.resolve_effort("no-levels", "medium", self.cache)[0], "medium")
+    def test_builder_is_noop_when_medium_already_present(self):
+        only_medium = self.root / "only.json"
+        only_medium.write_text(json.dumps({
+            "models": [{"slug": "x", "supported_reasoning_levels": [{"effort": "medium"}]}]
+        }), encoding="utf-8")
+        self.assertIsNone(sync_effort.build_medium_catalog(only_medium, self.root / "out.json"))
 
-    def test_missing_cache_keeps_request(self):
+    def test_supported_efforts_reads_catalog(self):
         self.assertEqual(
-            sync_effort.resolve_effort("deepseek-v4.1-flash", "medium", self.cache.parent / "nope.json")[0],
-            "medium",
+            sync_effort.supported_efforts("deepseek-v4.1-flash", self.cache),
+            ["low", "high", "max"],
         )
 
 
@@ -200,8 +202,8 @@ class SwitcherModuleTests(unittest.TestCase):
         self.assertIn("} finally {", text)
         self.assertIn("Test-PendingEffort -Effort $syncEffort", text)
         self.assertIn("Get-RunningThreads", text)
-        self.assertIn("Resolve-SwitcherEffort", text)
-        self.assertIn("-Model $model -Requested $configured", text)
+        self.assertIn("Get-MediumCatalogPath", text)
+        self.assertIn("model_catalog_json", text)
         self.assertIn("--exclude", text)
         self.assertIn("Mode = 'meta'", text)
 

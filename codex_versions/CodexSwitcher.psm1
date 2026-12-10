@@ -228,16 +228,18 @@ function Get-CodexInvocation([string[]]$Arguments) {
     return @{ Mode = 'new'; Command = 'resume'; Index = -1 }
 }
 
-# Codex normalizes an unsupported effort to the first catalog level, which turns
-# "medium" into "low" on models that only list low/high/max. Resolve it up front.
-function Resolve-SwitcherEffort([string]$Model, [string]$Requested) {
-    if (-not $Requested) { return '' }
-    $python = (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+# The shipped model catalog omits "medium" for low/high/max models, and Codex then
+# normalizes medium to low. Gateways do accept medium, so point Codex at a catalog
+# that lists medium as well.
+function Get-MediumCatalogPath {
     $helper = Join-Path $root 'sync_effort.py'
-    if (-not $python -or -not (Test-Path -LiteralPath $helper -PathType Leaf)) { return $Requested }
-    $resolved = & $python $helper --resolve-effort $Requested --model $Model 2>$null
-    if ($LASTEXITCODE -eq 0 -and $resolved) { return ([string]$resolved).Trim() }
-    return $Requested
+    $python = (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if (-not $python -or -not (Test-Path -LiteralPath $helper -PathType Leaf)) { return '' }
+    $catalog = Join-Path (Get-CodexHome) 'models-with-medium.json'
+    if (-not (Test-Path -LiteralPath $catalog -PathType Leaf)) {
+        & $python $helper --build-medium-catalog 2>$null | Out-Null
+    }
+    if (Test-Path -LiteralPath $catalog -PathType Leaf) { $catalog } else { '' }
 }
 
 function codex {
@@ -262,11 +264,15 @@ function codex {
         }
         $model = if ($requestedModel) { $requestedModel } else { Get-SwitcherModel }
         if ($model -and -not $requestedModel) { $launch.Add('-m'); $launch.Add([string]$model) }
-        $configured = Get-SwitcherEffort
-        $effort = Resolve-SwitcherEffort -Model $model -Requested $configured
+        $effort = Get-SwitcherEffort
         $call = Get-CodexInvocation $userArgs
         if ($effort -and ($call.Mode -in @('new', 'prompt') -or $call.Command -in @('resume', 'fork'))) {
             $syncEffort = $effort
+            $catalog = Get-MediumCatalogPath
+            if ($catalog) {
+                $launch.Add('-c')
+                $launch.Add('model_catalog_json="' + ($catalog -replace '\\', '/') + '"')
+            }
             $launch.Add('-c')
             $launch.Add('model_reasoning_effort="' + $effort + '"')
             if ($call.Command -in @('resume', 'fork')) {
