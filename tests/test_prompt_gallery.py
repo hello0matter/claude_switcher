@@ -13,6 +13,7 @@ class PromptGalleryTests(unittest.TestCase):
             path = prompt_gallery.allocate_prompt_output(
                 temp_dir,
                 {
+                    "name": "小米 Mimo pro",
                     "base_url": "https://api.xiaomimimo.com/v1",
                     "model": "mimo-v2.6-pro",
                     "reasoning_effort": "medium",
@@ -21,7 +22,7 @@ class PromptGalleryTests(unittest.TestCase):
                 datetime(2026, 10, 23, 15, 30, 45),
             )
         self.assertEqual(path.parent.name, "2026-10-23")
-        self.assertTrue(path.name.startswith("20261023-153045_xiaomimimo.com_"))
+        self.assertTrue(path.name.startswith("20261023-153045_小米-Mimo-pro_"))
 
     def test_galleries_group_sites_and_keep_outer_scroll(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -52,6 +53,16 @@ class PromptGalleryTests(unittest.TestCase):
         self.assertIn('src="20261023-153045_xiaomimimo.com_mimo_medium_responses.html"', day_html)
         self.assertIn("../index.html", day_html)
         self.assertNotIn("old.html", day_html)
+        self.assertIn("2026-10-23 15:30:45", global_html)
+        self.assertNotIn("20261023-153045<", global_html)
+        self.assertEqual(prompt_gallery.readable_time("20261023-153045"), "2026-10-23 15:30:45")
+        self.assertEqual(prompt_gallery.readable_time("not-a-stamp"), "not-a-stamp")
+        parsed = prompt_gallery.parse_sample_name(
+            "20261023-153045_小米-Mimo-pro_mimo-v2.6-pro_medium_responses.html"
+        )
+        self.assertEqual(parsed["site"], "小米-Mimo-pro")
+        self.assertEqual(parsed["time"], "2026-10-23 15:30:45")
+        self.assertEqual(parsed["model"], "mimo-v2.6-pro")
 
     def test_served_gallery_rereads_the_directory(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -33,18 +33,37 @@ def allocate_prompt_output(root, route, when=None):
         return prompt_probe.unique_output_path(day, prompt_probe.prompt_filename(route, moment))
 
 
+def readable_time(stamp):
+    """Turn 20261023-153045 into 2026-10-23 15:30:45. Leave other text alone."""
+    text = str(stamp or "")
+    if len(text) == 15 and text[8] == "-" and text[:8].isdigit() and text[9:].isdigit():
+        return f"{text[:4]}-{text[4:6]}-{text[6:8]} {text[9:11]}:{text[11:13]}:{text[13:15]}"
+    return text
+
+
 def parse_sample_name(filename):
     stem = Path(filename).stem
     parts = stem.split("_")
     if len(parts) >= 5 and _STAMP.fullmatch(parts[0]):
+        site = parts[1] or "noroute"
         return {
             "stamp": parts[0],
-            "host": parts[1],
+            "time": readable_time(parts[0]),
+            "host": site,
+            "site": site,
             "model": "_".join(parts[2:-2]) or "nomodel",
             "effort": parts[-2],
             "wire": parts[-1],
         }
-    return {"stamp": "", "host": stem, "model": "", "effort": "", "wire": ""}
+    return {
+        "stamp": "",
+        "time": "",
+        "host": stem,
+        "site": stem,
+        "model": "",
+        "effort": "",
+        "wire": "",
+    }
 
 
 def _host_color(host):
@@ -101,7 +120,7 @@ def _card_html(row, href, color):
         ("模型", row["model"] or "未知模型"),
         ("强度", row["effort"] or "-"),
         ("形式", row["wire"] or "-"),
-        ("时间", row["stamp"]),
+        ("时间", row.get("time") or readable_time(row["stamp"])),
         ("大小", f"{row['size'] // 1024} KB"),
     ]
     meta_html = "".join(
@@ -109,9 +128,9 @@ def _card_html(row, href, color):
         for label, value in meta
         if value
     )
-    title = html.escape(row["host"] or row["name"])
+    title = html.escape(row["site"] or row["host"] or row["name"])
     return f"""
-<article class="card" data-host="{html.escape(row['host'])}" style="--site:{color}">
+<article class="card" data-host="{html.escape(row['site'] or row['host'])}" style="--site:{color}">
   <a class="frame" href="{html.escape(href)}" title="{title}">
     <iframe loading="lazy" src="{html.escape(href)}" title="{title}" tabindex="-1"></iframe>
     <div class="overlay"></div>
@@ -126,8 +145,8 @@ def _card_html(row, href, color):
 
 def _page(title, days, home_href, current_folder):
     total = sum(len(day["rows"]) for day in days)
-    site_count = len({row["host"] for day in days for row in day["rows"] if row["host"]})
-    hosts = sorted({row["host"] for day in days for row in day["rows"] if row["host"]})
+    site_count = len({row["site"] for day in days for row in day["rows"] if row["site"]})
+    hosts = sorted({row["site"] for day in days for row in day["rows"] if row["site"]})
 
     def host_button(host=""):
         label = host or "全部"

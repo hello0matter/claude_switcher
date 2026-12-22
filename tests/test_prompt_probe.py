@@ -18,6 +18,7 @@ class PromptProbeTests(unittest.TestCase):
 
     def test_filename_contains_time_host_model_effort_and_wire(self):
         route = {
+            "name": "小米 Mimo pro",
             "base_url": "https://api.xiaomimimo.com/v1",
             "model": "mimo-v2.6-pro",
             "reasoning_effort": "medium",
@@ -26,7 +27,7 @@ class PromptProbeTests(unittest.TestCase):
         name = prompt_probe.prompt_filename(route, datetime(2026, 10, 23, 15, 30, 45))
         self.assertEqual(
             name,
-            "20261023-153045_xiaomimimo.com_mimo-v2.6-pro_medium_responses.html",
+            "20261023-153045_小米-Mimo-pro_mimo-v2.6-pro_medium_responses.html",
         )
 
     def test_prepare_route_form_keeps_api_address_and_selected_suffix(self):

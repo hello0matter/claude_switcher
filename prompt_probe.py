@@ -35,7 +35,7 @@ _WIRE_ALIASES = {
     "messages": "/v1/messages",
 }
 _PROVIDER_ID = re.compile(r"^[A-Za-z0-9_-]+$")
-_FILENAME_TOKEN = re.compile(r"[^A-Za-z0-9._-]+")
+_FILENAME_TOKEN = re.compile(r"[\x00-\x1f<>:\"/\\|?*\s_]+")
 
 DEFAULT_OUTPUT_DIR = (
     r"D:\tmp\tmp\大模型智力评测"
@@ -190,11 +190,12 @@ def _file_token(value, fallback, limit):
 def prompt_filename(route, when=None):
     moment = when or datetime.now()
     stamp = moment.strftime("%Y%m%d-%H%M%S")
-    host = _file_token(non_subdomain_host(route.get("base_url")), "nohost", 48)
+    label = route.get("name") or non_subdomain_host(route.get("base_url"))
+    site = _file_token(label, "noroute", 48)
     model = _file_token(route.get("model"), "nomodel", 48)
     effort = _file_token(route.get("reasoning_effort"), "default", 16)
     wire = _file_token(wire_suffix_label(route.get("wire_api")), "none", 32)
-    return f"{stamp}_{host}_{model}_{effort}_{wire}.html"
+    return f"{stamp}_{site}_{model}_{effort}_{wire}.html"
 
 
 def unique_output_path(directory, filename):
