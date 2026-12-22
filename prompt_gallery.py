@@ -33,6 +33,44 @@ def allocate_prompt_output(root, route, when=None):
         return prompt_probe.unique_output_path(day, prompt_probe.prompt_filename(route, moment))
 
 
+META_FILE = ".sample-meta.json"
+
+
+def _meta_path(directory):
+    return Path(directory) / META_FILE
+
+
+def _load_meta(directory):
+    path = _meta_path(directory)
+    try:
+        import json
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_meta(directory, data):
+    import json
+    import os
+    path = _meta_path(directory)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def record_sample_route(path, route):
+    """Remember the route display name for one generated sample."""
+    path = Path(path)
+    name = str((route or {}).get("name") or "").strip()
+    if not name or not path.parent.is_dir():
+        return
+    with _ALLOCATE_LOCK:
+        data = _load_meta(path.parent)
+        data[path.name] = {"name": name}
+        _save_meta(path.parent, data)
+
+
 def readable_time(stamp):
     """Turn 20261023-153045 into 2026-10-23 15:30:45. Leave other text alone."""
     text = str(stamp or "")
@@ -45,21 +83,26 @@ def parse_sample_name(filename):
     stem = Path(filename).stem
     parts = stem.split("_")
     if len(parts) >= 5 and _STAMP.fullmatch(parts[0]):
-        site = parts[1] or "noroute"
+        host = parts[1] or "nohost"
+        model = "_".join(parts[2:-2]) or "nomodel"
+        effort = parts[-2]
+        wire = parts[-1]
         return {
             "stamp": parts[0],
             "time": readable_time(parts[0]),
-            "host": site,
-            "site": site,
-            "model": "_".join(parts[2:-2]) or "nomodel",
-            "effort": parts[-2],
-            "wire": parts[-1],
+            "host": host,
+            "site": host,
+            "name": "",
+            "model": model,
+            "effort": effort,
+            "wire": wire,
         }
     return {
         "stamp": "",
         "time": "",
         "host": stem,
         "site": stem,
+        "name": stem,
         "model": "",
         "effort": "",
         "wire": "",
@@ -83,7 +126,9 @@ def _sample_rows(directory):
             size = path.stat().st_size
         except OSError:
             size = 0
-        info.update({"path": path, "name": path.name, "size": size})
+        meta = _load_meta(directory)
+        info["name"] = str((meta.get(path.name) or {}).get("name") or "")
+        info.update({"file": path.name, "path": path, "size": size})
         rows.append(info)
     rows.sort(key=lambda item: (item["stamp"], item["name"]), reverse=True)
     return rows
@@ -123,14 +168,16 @@ def _card_html(row, href, color):
         ("时间", row.get("time") or readable_time(row["stamp"])),
         ("大小", f"{row['size'] // 1024} KB"),
     ]
+    if row.get("name"):
+        meta.insert(0, ("名称", row["name"]))
     meta_html = "".join(
         f'<span class="meta-item"><em>{html.escape(label)}</em>{html.escape(value)}</span>'
         for label, value in meta
         if value
     )
-    title = html.escape(row["site"] or row["host"] or row["name"])
+    title = html.escape(row["name"] or row["host"] or row["name"])
     return f"""
-<article class="card" data-host="{html.escape(row['site'] or row['host'])}" style="--site:{color}">
+<article class="card" data-host="{html.escape(row['host'])}" style="--site:{color}">
   <a class="frame" href="{html.escape(href)}" title="{title}">
     <iframe loading="lazy" src="{html.escape(href)}" title="{title}" tabindex="-1"></iframe>
     <div class="overlay"></div>
@@ -145,8 +192,8 @@ def _card_html(row, href, color):
 
 def _page(title, days, home_href, current_folder):
     total = sum(len(day["rows"]) for day in days)
-    site_count = len({row["site"] for day in days for row in day["rows"] if row["site"]})
-    hosts = sorted({row["site"] for day in days for row in day["rows"] if row["site"]})
+    site_count = len({row["host"] for day in days for row in day["rows"] if row["host"]})
+    hosts = sorted({row["host"] for day in days for row in day["rows"] if row["host"]})
 
     def host_button(host=""):
         label = host or "全部"
@@ -167,7 +214,7 @@ def _page(title, days, home_href, current_folder):
         for site in _group_sites(day["rows"]):
             cards = []
             for row in site["rows"]:
-                href = row["name"] if current_folder or not day["folder"] else f"{day['folder']}/{row['name']}"
+                href = row["file"] if current_folder or not day["folder"] else f"{day['folder']}/{row['file']}"
                 cards.append(_card_html(row, href, site["color"]))
             blocks.append(
                 f'<section class="site"><h2><i style="background:{site["color"]}"></i>{html.escape(site["host"])}'

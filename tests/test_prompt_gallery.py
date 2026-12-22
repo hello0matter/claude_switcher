@@ -22,7 +22,7 @@ class PromptGalleryTests(unittest.TestCase):
                 datetime(2026, 10, 23, 15, 30, 45),
             )
         self.assertEqual(path.parent.name, "2026-10-23")
-        self.assertTrue(path.name.startswith("20261023-153045_小米-Mimo-pro_"))
+        self.assertTrue(path.name.startswith("20261023-153045_xiaomimimo.com_"))
 
     def test_galleries_group_sites_and_keep_outer_scroll(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -58,11 +58,25 @@ class PromptGalleryTests(unittest.TestCase):
         self.assertEqual(prompt_gallery.readable_time("20261023-153045"), "2026-10-23 15:30:45")
         self.assertEqual(prompt_gallery.readable_time("not-a-stamp"), "not-a-stamp")
         parsed = prompt_gallery.parse_sample_name(
-            "20261023-153045_小米-Mimo-pro_mimo-v2.6-pro_medium_responses.html"
+            "20261023-153045_xiaomimimo.com_mimo-v2.6-pro_medium_responses.html"
         )
-        self.assertEqual(parsed["site"], "小米-Mimo-pro")
+        self.assertEqual(parsed["host"], "xiaomimimo.com")
         self.assertEqual(parsed["time"], "2026-10-23 15:30:45")
         self.assertEqual(parsed["model"], "mimo-v2.6-pro")
+
+    def test_sample_route_name_comes_from_metadata(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            day = root / "2026-10-23"
+            day.mkdir()
+            sample = day / "20261023-153045_xiaomimimo.com_mimo_medium_responses.html"
+            sample.write_text("<html></html>", encoding="utf-8")
+            prompt_gallery.record_sample_route(sample, {"name": "小米 Mimo pro"})
+            page = prompt_gallery.refresh_galleries(root)
+            html = page.read_text(encoding="utf-8")
+        self.assertIn("小米 Mimo pro", html)
+        self.assertIn("名称", html)
+        self.assertIn("data-host=\"xiaomimimo.com\"", html)
 
     def test_served_gallery_rereads_the_directory(self):
         with tempfile.TemporaryDirectory() as temp_dir:

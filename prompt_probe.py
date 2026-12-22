@@ -45,6 +45,7 @@ DEFAULT_OUTPUT_DIR = (
 DEFAULT_PROMPT = """重新创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自行车的 2D 动画。你不需要任何测试。
 把完整、可直接用浏览器打开的单个 HTML 文件写到这个路径，并覆盖同名文件：
 {output_path}
+写文件时直接用编辑/写入文件工具，不要把整段 HTML 塞进 PowerShell 命令或命令行。最后确认文件以 </html> 结尾，且只保留一份完整 HTML。
 只写这一个文件。不要创建其他文件，不要运行测试，不要执行 git commit、git push 或其他仓库操作。
 """
 PLACEHOLDER_HELP = (
@@ -190,12 +191,11 @@ def _file_token(value, fallback, limit):
 def prompt_filename(route, when=None):
     moment = when or datetime.now()
     stamp = moment.strftime("%Y%m%d-%H%M%S")
-    label = route.get("name") or non_subdomain_host(route.get("base_url"))
-    site = _file_token(label, "noroute", 48)
+    host = _file_token(non_subdomain_host(route.get("base_url")), "nohost", 48)
     model = _file_token(route.get("model"), "nomodel", 48)
     effort = _file_token(route.get("reasoning_effort"), "default", 16)
     wire = _file_token(wire_suffix_label(route.get("wire_api")), "none", 32)
-    return f"{stamp}_{site}_{model}_{effort}_{wire}.html"
+    return f"{stamp}_{host}_{model}_{effort}_{wire}.html"
 
 
 def unique_output_path(directory, filename):

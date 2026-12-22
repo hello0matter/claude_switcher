@@ -1,6 +1,8 @@
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 
 import prompt_test_dialog
 
@@ -41,3 +43,34 @@ class PromptTestDialogHelpers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class SampleValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.dialog = object.__new__(prompt_test_dialog.PromptTestDialog)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_complete_html_has_no_problem(self):
+        path = self.root / "ok.html"
+        path.write_text("<!doctype html><html><body>ok</body></html>", encoding="utf-8")
+        self.assertEqual(self.dialog._sample_problem(path), "")
+
+    def test_missing_or_empty_file_is_reported(self):
+        self.assertIn("没有生成文件", self.dialog._sample_problem(self.root / "none.html"))
+        empty = self.root / "empty.html"
+        empty.write_text("", encoding="utf-8")
+        self.assertIn("空文件", self.dialog._sample_problem(empty))
+
+    def test_truncated_or_duplicated_html_is_reported(self):
+        truncated = self.root / "truncated.html"
+        truncated.write_text("<html><body>half", encoding="utf-8")
+        self.assertIn("</html>", self.dialog._sample_problem(truncated))
+        trailing = self.root / "trailing.html"
+        trailing.write_text("<html></html><use href='#x'/>", encoding="utf-8")
+        self.assertIn("结束后", self.dialog._sample_problem(trailing))
+        twice = self.root / "twice.html"
+        twice.write_text("<html></html><html></html>", encoding="utf-8")
+        self.assertIn("多个", self.dialog._sample_problem(twice))

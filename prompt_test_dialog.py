@@ -408,6 +408,10 @@ class PromptTestDialog(tk.Toplevel):
             self._finish_row(row, "失败", "", f"无法创建输出目录：{exc}")
             return
         prompt = prompt_probe.render_prompt(settings["prompt"], route, output_path)
+        try:
+            prompt_gallery.record_sample_route(output_path, route)
+        except OSError:
+            pass
         hidden = batch["hidden"]
         try:
             command = self.command_builder(batch["binary"], route, prompt, output_path.parent, hidden)
@@ -430,10 +434,11 @@ class PromptTestDialog(tk.Toplevel):
             self._untrack_process(row, process)
         code = process.poll()
         output = self._scrub(route, output)
+        problem = self._sample_problem(output_path)
         if self._stop:
             status = "已停止"
-        elif output_path.is_file() and output_path.stat().st_size > 0:
-            status = "已生成文件"
+        elif problem:
+            status = f"生成异常：{problem}"
         elif code == 0:
             status = "进程结束但没有文件"
         else:
@@ -518,6 +523,31 @@ class PromptTestDialog(tk.Toplevel):
                         return "超时，已终止。"
                     return ((output or "") + "\n超时，已终止。")[-4000:]
         return (output or "")[-4000:]
+
+    def _sample_problem(self, output_path):
+        """Return why the generated HTML is unusable, or an empty string when fine."""
+        path = Path(output_path)
+        if not path.is_file():
+            return "没有生成文件（进程退出码 0，可能模型只说了计划或在 PowerShell 写文件时失败）"
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            return f"无法读取文件：{exc}"
+        if size <= 0:
+            return "生成了空文件"
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError as exc:
+            return f"无法读取文件：{exc}"
+        lowered = text.lower()
+        if "</html>" not in lowered:
+            return "HTML 不完整（缺少 </html>）"
+        if lowered.count("</html>") > 1:
+            return "存在多个 </html>，HTML 可能被重复拼接"
+        tail = lowered[lowered.rfind("</html>") + 7:]
+        if tail.strip():
+            return "HTML 结束后还有多余内容（可能被多次补丁拼接），建议检查文件"
+        return ""
 
     def _scrub(self, route, output):
         text = str(output or "")
