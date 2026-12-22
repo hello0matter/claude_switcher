@@ -71,6 +71,92 @@ def record_sample_route(path, route):
         _save_meta(path.parent, data)
 
 
+def _route_names_from_codex_logs(directory):
+    """Map sample filename -> route name recorded in Codex app logs.
+
+    Codex logs every "Configuring session: model=...; provider=... name: "<route>""
+    line with a timestamp. The sample filename carries the local start time, so a
+    sample can be matched to the configuration line within a few seconds before it.
+    """
+    import datetime as _dt
+    import os
+    import re as _re
+    import sqlite3
+
+    log_db = Path.home() / ".codex" / "logs_2.sqlite"
+    if not log_db.is_file():
+        return {}
+    day = Path(directory).name
+    try:
+        day_start = _dt.datetime.strptime(day, "%Y-%m-%d").timestamp()
+    except ValueError:
+        return {}
+    day_end = day_start + 86400
+    pattern = _re.compile(r"Configuring session: model=([^;]+); provider=.*?name: \"([^\"]+)\".*?base_url: Some\(\"([^\"]+)\"\)")
+    records = []
+    try:
+        connection = sqlite3.connect("file:" + str(log_db) + "?mode=ro", uri=True)
+        rows = connection.execute(
+            "select ts, feedback_log_body from logs where ts between ? and ? and feedback_log_body like ? order by ts",
+            (int(day_start), int(day_end), "%Configuring session:%"),
+        ).fetchall()
+        connection.close()
+    except sqlite3.Error:
+        return {}
+    for ts, body in rows:
+        match = pattern.search(body or "")
+        if match:
+            logged_host = prompt_probe.non_subdomain_host(match.group(3))
+            records.append((float(ts), match.group(1), match.group(2), logged_host))
+    if not records:
+        return {}
+    mapping = {}
+    for sample in Path(directory).glob("*.html"):
+        if sample.name.lower() == "index.html":
+            continue
+        parts = sample.stem.split("_")
+        if len(parts) < 5 or not _STAMP.fullmatch(parts[0]):
+            continue
+        try:
+            stamp = _dt.datetime.strptime(parts[0], "%Y%m%d-%H%M%S").timestamp()
+        except ValueError:
+            continue
+        host = parts[1]
+        model = "_".join(parts[2:-2])
+        best = None
+        for ts, logged_model, name, logged_host in records:
+            if logged_model != model or logged_host != host:
+                continue
+            delta = stamp - ts
+            if -60 <= delta <= 120 and (best is None or abs(delta) < abs(best[0])):
+                best = (delta, name)
+        if best is not None:
+            mapping[sample.name] = best[1]
+    return mapping
+
+
+def backfill_sample_names(directory, overwrite=False):
+    """Fill .sample-meta.json names from Codex logs for samples without a name."""
+    directory = Path(directory)
+    if not directory.is_dir():
+        return 0
+    with _ALLOCATE_LOCK:
+        data = _load_meta(directory)
+        mapping = _route_names_from_codex_logs(directory)
+        added = 0
+        for filename, name in mapping.items():
+            current = (data.get(filename) or {}).get("name") or ""
+            if current and not overwrite:
+                continue
+            if current == name:
+                continue
+            data[filename] = {"name": name}
+            added += 1
+        if added:
+            _save_meta(directory, data)
+        return added
+
+
 def readable_time(stamp):
     """Turn 20261023-153045 into 2026-10-23 15:30:45. Leave other text alone."""
     text = str(stamp or "")
@@ -362,6 +448,10 @@ def refresh_galleries(root):
 
 def _write_galleries(root):
     root.mkdir(parents=True, exist_ok=True)
+    for child in root.iterdir():
+        if child.is_dir() and _DAY_DIR.fullmatch(child.name):
+            backfill_sample_names(child)
+    backfill_sample_names(root)
     days = collect_days(root)
     global_page = root / "index.html"
     global_page.write_text(

@@ -104,4 +104,53 @@ class PromptGalleryTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
-
+class BackfillTests(unittest.TestCase):
+    def test_backfill_from_codex_logs_requires_same_host_and_model(self):
+        import sqlite3
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import prompt_gallery
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            day = root / "2026-10-23"
+            day.mkdir()
+            (day / "20261023-153045_localhost_gpt-test_medium_responses.html").write_text(
+                "<html></html>", encoding="utf-8"
+            )
+            (day / "20261023-153045_okai.la_gpt-test_medium_responses.html").write_text(
+                "<html></html>", encoding="utf-8"
+            )
+            db = root / "logs.sqlite"
+            c = sqlite3.connect(db)
+            c.execute("CREATE TABLE logs (ts INTEGER, feedback_log_body TEXT)")
+            ts = datetime(2026, 10, 23, 15, 30, 45).timestamp()
+            body = (
+                'Configuring session: model=gpt-test; provider=ConfiguredModelProvider '
+                '{ info: ModelProviderInfo { name: "cpa gpt-test", base_url: Some("http://localhost:8317/v1")'
+            )
+            c.execute("INSERT INTO logs VALUES (?, ?)", (int(ts), body))
+            body2 = (
+                'Configuring session: model=gpt-test; provider=ConfiguredModelProvider '
+                '{ info: ModelProviderInfo { name: "okai gpt-test", base_url: Some("https://okai.la")'
+            )
+            c.execute("INSERT INTO logs VALUES (?, ?)", (int(ts), body2))
+            c.commit()
+            c.close()
+            orig_home = Path.home
+            try:
+                prompt_gallery.Path.home = staticmethod(lambda: root)
+                # database lives under ~/.codex/logs_2.sqlite
+                xdg = root / ".codex"
+                xdg.mkdir()
+                db.rename(xdg / "logs_2.sqlite")
+                mapping = prompt_gallery._route_names_from_codex_logs(day)
+            finally:
+                prompt_gallery.Path.home = orig_home
+        self.assertEqual(
+            mapping.get("20261023-153045_localhost_gpt-test_medium_responses.html"),
+            "cpa gpt-test",
+        )
+        self.assertEqual(
+            mapping.get("20261023-153045_okai.la_gpt-test_medium_responses.html"),
+            "okai gpt-test",
+        )
