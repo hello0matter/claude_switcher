@@ -1733,7 +1733,7 @@ class CodexPanel(tk.Frame):
         capability_row.pack(fill="x", pady=(0, 4))
         tk.Button(
             capability_row,
-            text="路线能力对比",
+            text="路线速度测试",
             command=self.open_benchmark,
             bg="#6a1b9a",
             fg="white",
