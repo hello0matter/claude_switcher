@@ -91,7 +91,7 @@ class BenchmarkDialog(tk.Toplevel):
                     result.get("output_tokens") if result.get("output_tokens") is not None else "未返回",
                     f"{result['latency_ms'] / 1000:.1f}" if result.get("latency_ms") is not None else "-",
                     result.get("token_per_second") if result.get("token_per_second") is not None else "-",
-                    "完成" if result.get("ok") else (result.get("error") or "失败"),
+                    self._status_summary(result),
                 )
             self.tree.insert("", "end", iid=entry["name"], values=values)
 
@@ -119,6 +119,29 @@ class BenchmarkDialog(tk.Toplevel):
         if not self.closed:
             self.after(0, self.status_var.set, "测试完成；双击路线可查看详情")
 
+    def _status_summary(self, result):
+        if result.get("ok"):
+            proxy = result.get("via_proxy")
+            return f"成功（经 {proxy}）" if proxy else "成功"
+        error = str(result.get("error") or "")
+        if "403" in error and "SUBSCRIPTION_ACCESS_REQUIRED" in error:
+            return "HTTP 403 需要订阅权限"
+        if "403" in error:
+            return "HTTP 403 无权限"
+        if "401" in error:
+            return "HTTP 401 密钥无效"
+        if "404" in error:
+            return "HTTP 404 模型/接口不存在"
+        if "10061" in error or "连接被拒绝" in error:
+            return "连接被拒绝（已试代理）"
+        if "11001" in error or "11002" in error or "getaddrinfo" in error:
+            return "DNS 解析失败"
+        if "timed out" in error.lower() or "timeout" in error.lower():
+            return "连接超时"
+        if "没有设置模型" in error:
+            return "没有模型"
+        return "失败（双击看详情）"
+
     def _show_detail(self, _event=None):
         selection = self.tree.selection()
         if not selection:
@@ -135,8 +158,10 @@ class BenchmarkDialog(tk.Toplevel):
             f"输出 tokens：{result.get('output_tokens') if result.get('output_tokens') is not None else '未返回'}",
             f"速度：{result.get('token_per_second') if result.get('token_per_second') is not None else '-'} tokens/s",
             "",
-            f"状态：{'成功' if result.get('ok') else '失败'}",
+            f"状态：{self._status_summary(result)}",
         ]
+        if result.get("via_proxy"):
+            lines.append(f"网络：经 {result['via_proxy']}")
         if result.get("error"):
             lines.append(f"错误：{result['error']}")
         messagebox.showinfo("速度测试详情", "\n".join(lines), parent=self)

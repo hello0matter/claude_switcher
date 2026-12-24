@@ -11,7 +11,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from app_network import describe_network_error, open_app_request
+from app_network import (
+    build_app_opener,
+    describe_network_error,
+    load_network_config,
+    network_config_display,
+    open_app_request,
+)
 
 
 def _endpoint(base_url, suffix):
@@ -145,24 +151,25 @@ def _speed_delta(kind, item):
     return ""
 
 
-def run_route_speed_test(route, kind, timeout=120, prompt=None):
-    """Measure first-token latency, total time, output tokens and tokens/s."""
-    model = str(route.get("model") or "").strip()
-    if not model:
-        return {
-            "ok": False, "model": "", "latency_ms": 0, "first_token_ms": None,
-            "token_per_second": None, "output_tokens": None, "text_length": 0,
-            "error": "路线没有设置模型",
-        }
-    prompt = prompt or SPEED_PROMPT
-    url, payload, headers, model = _speed_payload(route, kind, prompt)
+def _is_retryable_network_error(exc):
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in (
+            "10061", "connection refused", "10054", "10053", "10060",
+            "connection reset", "connection aborted", "remote end closed",
+            "11001", "11002", "getaddrinfo failed", "timed out", "timeout",
+        )
+    )
+
+
+def _speed_attempt(open_func, request, kind, timeout):
     started = time.perf_counter()
-    request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
     chunks = []
     first_token_at = None
     usage_objects = []
     try:
-        with open_app_request(request, timeout=timeout) as response:
+        with open_func(request, timeout=timeout) as response:
             status = response.status
             while True:
                 raw = response.readline()
@@ -190,13 +197,15 @@ def run_route_speed_test(route, kind, timeout=120, prompt=None):
     except urllib.error.HTTPError as exc:
         detail = exc.read(800).decode("utf-8", errors="replace")
         return {
-            "ok": False, "model": model, "latency_ms": round((time.perf_counter() - started) * 1000),
+            "ok": False, "status": exc.code, "retryable": False,
+            "latency_ms": round((time.perf_counter() - started) * 1000),
             "first_token_ms": None, "token_per_second": None, "output_tokens": None,
             "text_length": 0, "error": f"HTTP {exc.code}: {detail[:400]}",
         }
     except Exception as exc:
         return {
-            "ok": False, "model": model, "latency_ms": round((time.perf_counter() - started) * 1000),
+            "ok": False, "status": 0, "retryable": _is_retryable_network_error(exc),
+            "latency_ms": round((time.perf_counter() - started) * 1000),
             "first_token_ms": None, "token_per_second": None, "output_tokens": None,
             "text_length": 0, "error": describe_network_error(exc),
         }
@@ -205,13 +214,74 @@ def run_route_speed_test(route, kind, timeout=120, prompt=None):
     tokens = _output_tokens(usage_objects)
     generation = max(finished - (first_token_at or 0), 0.001)
     tps = (tokens / generation) if tokens else None
+    error = "" if status == 200 else f"HTTP {status}"
     return {
         "ok": status == 200 and bool(text),
-        "model": model,
+        "status": status,
+        "retryable": False,
         "latency_ms": round(finished * 1000),
         "first_token_ms": round(first_token_at * 1000) if first_token_at is not None else None,
         "token_per_second": round(tps, 1) if tps else None,
         "output_tokens": tokens,
         "text_length": len(text),
-        "error": "",
+        "error": error,
     }
+
+
+def run_route_speed_test(route, kind, timeout=120, prompt=None):
+    """Measure first-token latency, total time, output tokens and tokens/s."""
+    model = str(route.get("model") or "").strip()
+    if not model:
+        return {
+            "ok": False, "model": "", "latency_ms": 0, "first_token_ms": None,
+            "token_per_second": None, "output_tokens": None, "text_length": 0,
+            "error": "路线没有设置模型",
+        }
+    prompt = prompt or SPEED_PROMPT
+    url, payload, headers, model = _speed_payload(route, kind, prompt)
+    body = json.dumps(payload).encode("utf-8")
+
+    def make_request():
+        return urllib.request.Request(url, data=body, headers=headers, method="POST")
+
+    config = load_network_config()
+    attempts = [("configured", None, lambda request, timeout: open_app_request(request, timeout=timeout))]
+    if config.get("mode") == "direct":
+        for mode in ("http", "socks5h"):
+            proxy_config = {"mode": mode, "host": "127.0.0.1", "port": 7891}
+            try:
+                opener = build_app_opener(proxy_config)
+            except Exception:
+                continue
+            attempts.append((mode, proxy_config, opener.open))
+
+    last_result = None
+    errors = []
+    for label, proxy_config, open_func in attempts:
+        result = _speed_attempt(open_func, make_request(), kind, timeout)
+        result["model"] = model
+        if result["ok"]:
+            if proxy_config:
+                result["via_proxy"] = f"{proxy_config['mode']}://{proxy_config['host']}:{proxy_config['port']}"
+            return result
+        errors.append(result.get("error") or "未知错误")
+        last_result = result
+        if not result.get("retryable"):
+            break
+
+    if last_result is None:
+        last_result = {
+            "ok": False, "model": model, "latency_ms": 0, "first_token_ms": None,
+            "token_per_second": None, "output_tokens": None, "text_length": 0,
+            "error": "没有可用的网络连接",
+        }
+    last_result["model"] = model
+    last_error = last_result.get("error") or "连接失败"
+    if errors:
+        last_result["error"] = "；".join(dict.fromkeys(errors))
+    if config.get("mode") == "direct":
+        last_result["error"] = (
+            f"{last_error}（本软件当前为{network_config_display()}；"
+            "已尝试本机 127.0.0.1:7891 代理）。可在右上角“全局设置”切换网络模式。"
+        )
+    return last_result

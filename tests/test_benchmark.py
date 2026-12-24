@@ -50,6 +50,100 @@ class BenchmarkTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("模型", result["error"])
 
+    def test_retryable_network_errors(self):
+        self.assertTrue(benchmark._is_retryable_network_error(OSError(10061, "refused")))
+        self.assertTrue(
+            benchmark._is_retryable_network_error(
+                ConnectionError("Remote end closed connection without response")
+            )
+        )
+        self.assertTrue(benchmark._is_retryable_network_error(TimeoutError("timed out")))
+        self.assertFalse(benchmark._is_retryable_network_error(ValueError("bad")))
+
+    def test_direct_failure_falls_back_to_local_proxy(self):
+        expected_proxy = "http://127.0.0.1:7891"
+        opened = []
+
+        class Response:
+            status = 200
+
+            def __init__(self):
+                self.lines = [
+                    b'data: {"type":"response.output_text.delta","delta":"Hi"}\n',
+                    b'data: {"type":"response.completed","response":{"usage":{"output_tokens":5}}}\n',
+                    b"data: [DONE]\n",
+                ]
+
+            def readline(self):
+                return self.lines.pop(0) if self.lines else b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def failing_direct(request, timeout=None):
+            raise OSError(10061, "actively refused it")
+
+        class FakeOpener:
+            def open(self, request, timeout=None):
+                opened.append(request.full_url)
+                return Response()
+
+        def fake_build_opener(config=None):
+            return FakeOpener()
+
+        with mock.patch.object(benchmark, "open_app_request", failing_direct), \
+                mock.patch.object(
+                    benchmark,
+                    "load_network_config",
+                    return_value={"mode": "direct", "host": "127.0.0.1", "port": 7891},
+                ), \
+                mock.patch.object(benchmark, "build_app_opener", fake_build_opener), \
+                mock.patch.object(benchmark, "network_config_display", return_value="直连"):
+            result = benchmark.run_route_speed_test(
+                {"base_url": "https://api.example/v1", "model": "gpt-x", "api_key": "k"},
+                "codex",
+            )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["via_proxy"], expected_proxy)
+        self.assertEqual(opened, ["https://api.example/v1/responses"])
+
+    def test_http_403_is_not_retried_through_proxy(self):
+        import urllib.error
+
+        calls = []
+
+        def fake_open(request, timeout=None):
+            calls.append(request.full_url)
+            raise urllib.error.HTTPError(
+                request.full_url,
+                403,
+                "Forbidden",
+                {},
+                mock.Mock(read=lambda *_: b'{"code":"SUBSCRIPTION_ACCESS_REQUIRED"}'),
+            )
+
+        with mock.patch.object(benchmark, "open_app_request", fake_open), \
+                mock.patch.object(
+                    benchmark,
+                    "load_network_config",
+                    return_value={"mode": "direct", "host": "127.0.0.1", "port": 7891},
+                ), \
+                mock.patch.object(benchmark, "network_config_display", return_value="直连"):
+            result = benchmark.run_route_speed_test(
+                {"base_url": "https://api.example/v1", "model": "gpt-x", "api_key": "k"},
+                "codex",
+            )
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["status"], 403)
+        self.assertIn("SUBSCRIPTION_ACCESS_REQUIRED", result["error"])
+        self.assertIn("直连", result["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
