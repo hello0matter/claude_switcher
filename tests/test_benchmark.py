@@ -50,6 +50,59 @@ class BenchmarkTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("模型", result["error"])
 
+    def test_incomplete_read_is_retryable(self):
+        import http.client
+
+        self.assertTrue(
+            benchmark._is_retryable_network_error(
+                http.client.IncompleteRead(b"", 100)
+            )
+        )
+
+    def test_stream_interruption_retries_same_route(self):
+        import http.client
+
+        calls = []
+
+        class Response:
+            status = 200
+
+            def __init__(self):
+                self.lines = [
+                    b'data: {"type":"response.output_text.delta","delta":"Hi"}\n',
+                    b'data: {"type":"response.completed","response":{"usage":{"output_tokens":5}}}\n',
+                    b"data: [DONE]\n",
+                ]
+
+            def readline(self):
+                return self.lines.pop(0) if self.lines else b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def flaky_open(request, timeout=None):
+            calls.append(request.full_url)
+            if len(calls) == 1:
+                raise http.client.IncompleteRead(b"", 100)
+            return Response()
+
+        with mock.patch.object(benchmark, "open_app_request", flaky_open), \
+                mock.patch.object(
+                    benchmark,
+                    "load_network_config",
+                    return_value={"mode": "http", "host": "127.0.0.1", "port": 7891},
+                ):
+            result = benchmark.run_route_speed_test(
+                {"base_url": "https://api.example/v1", "model": "gpt-x", "api_key": "k"},
+                "codex",
+            )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(calls), 2)
+
     def test_retryable_network_errors(self):
         self.assertTrue(benchmark._is_retryable_network_error(OSError(10061, "refused")))
         self.assertTrue(

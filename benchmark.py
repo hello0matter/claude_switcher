@@ -158,6 +158,7 @@ def _is_retryable_network_error(exc):
         for marker in (
             "10061", "connection refused", "10054", "10053", "10060",
             "connection reset", "connection aborted", "remote end closed",
+            "incompleteread", "unexpected eof", "eof occurred",
             "11001", "11002", "getaddrinfo failed", "timed out", "timeout",
         )
     )
@@ -246,6 +247,7 @@ def run_route_speed_test(route, kind, timeout=120, prompt=None):
 
     config = load_network_config()
     attempts = [("configured", None, lambda request, timeout: open_app_request(request, timeout=timeout))]
+    fallback_enabled = config.get("mode") == "direct"
     if config.get("mode") == "direct":
         for mode in ("http", "socks5h"):
             proxy_config = {"mode": mode, "host": "127.0.0.1", "port": 7891}
@@ -254,6 +256,10 @@ def run_route_speed_test(route, kind, timeout=120, prompt=None):
             except Exception:
                 continue
             attempts.append((mode, proxy_config, opener.open))
+    # An established route can occasionally drop a stream mid-response.
+    # Retry once through the configured transport before falling back.
+    if not fallback_enabled:
+        attempts.append(("configured-retry", None, lambda request, timeout: open_app_request(request, timeout=timeout)))
 
     last_result = None
     errors = []
@@ -279,7 +285,7 @@ def run_route_speed_test(route, kind, timeout=120, prompt=None):
     last_error = last_result.get("error") or "连接失败"
     if errors:
         last_result["error"] = "；".join(dict.fromkeys(errors))
-    if config.get("mode") == "direct":
+    if fallback_enabled:
         last_result["error"] = (
             f"{last_error}（本软件当前为{network_config_display()}；"
             "已尝试本机 127.0.0.1:7891 代理）。可在右上角“全局设置”切换网络模式。"

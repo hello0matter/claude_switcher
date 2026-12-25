@@ -132,12 +132,18 @@ class BenchmarkDialog(tk.Toplevel):
             return "HTTP 401 密钥无效"
         if "404" in error:
             return "HTTP 404 模型/接口不存在"
+        if "incompleteread" in error.lower() or "remote end closed" in error.lower() or "unexpected eof" in error.lower():
+            if "已尝试本机 127.0.0.1:7891 代理" in error:
+                return "流式连接中断（已试本机代理）"
+            return "流式连接中断"
         if "10061" in error or "连接被拒绝" in error:
             return "连接被拒绝（已试代理）"
         if "11001" in error or "11002" in error or "getaddrinfo" in error:
             return "DNS 解析失败"
         if "timed out" in error.lower() or "timeout" in error.lower():
             return "连接超时"
+        if "没有可用的网络" in error:
+            return "没有可用网络"
         if "没有设置模型" in error:
             return "没有模型"
         return "失败（双击看详情）"

@@ -55,6 +55,12 @@ class BenchmarkDialogTests(unittest.TestCase):
             dialog._status_summary({"ok": True, "via_proxy": "http://127.0.0.1:7891"}),
             "成功（经 http://127.0.0.1:7891）",
         )
+        self.assertEqual(
+            dialog._status_summary(
+                {"ok": False, "error": "IncompleteRead(0 bytes read)"}
+            ),
+            "流式连接中断",
+        )
 
     def test_refresh_shows_readable_status_instead_of_raw_error(self):
         dialog = self._make_dialog()
